@@ -56,9 +56,10 @@ struct MenuContentView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Image(systemName: MenuBarSymbol.keeping)
-                .font(.title3)
-                .foregroundStyle(.tint)
+            Image(nsImage: NSApplication.shared.applicationIconImage)
+                .resizable()
+                .frame(width: 26, height: 26)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text("Audio IO Keeper")
                     .font(.headline)
@@ -141,27 +142,30 @@ struct MenuContentView: View {
 
     /// Standard macOS About panel: app icon, name, version, and credits.
     private func showAboutPanel() {
-        let credits = NSAttributedString(
-            string: """
-            Keeps your chosen audio input & output devices exactly where you put them.
+        let repoURL = "https://github.com/neuroccm/AudioIOKeeper"
+        let body = """
+        Keeps your chosen audio input & output devices exactly where you put them.
 
-            Audio IO Keeper only reads and writes the standard system default \
-            input/output settings — the same ones in System Settings → Sound. \
-            No private APIs, drivers, or extensions; it never records or plays audio.
+        Audio IO Keeper only reads and writes the standard system default \
+        input/output settings — the same ones in System Settings → Sound. \
+        No private APIs, drivers, or extensions; it never records or plays audio.
 
-            If something else keeps switching a device back, restores back off \
-            gradually and the popover shows the conflict instead of fighting it.
+        If something else keeps switching a device back, restores back off \
+        gradually and the popover shows the conflict instead of fighting it.
 
-            MIT License — https://github.com/neuroccm/AudioIOKeeper
-            """,
-            attributes: [
-                .font: NSFont.systemFont(ofSize: 11),
-                .foregroundColor: NSColor.labelColor
-            ]
-        )
+        MIT License — \(repoURL)
+        """
+        let credits = NSMutableAttributedString(string: body, attributes: [
+            .font: NSFont.systemFont(ofSize: 11),
+            .foregroundColor: NSColor.labelColor
+        ])
+        if let range = body.range(of: repoURL), let url = URL(string: repoURL) {
+            credits.addAttribute(.link, value: url, range: NSRange(range, in: body))
+        }
         NSApplication.shared.activate(ignoringOtherApps: true)
         NSApplication.shared.orderFrontStandardAboutPanel(options: [
             .applicationName: "Audio IO Keeper",
+            .applicationIcon: NSApplication.shared.applicationIconImage as Any,
             .credits: credits
         ])
     }
@@ -259,24 +263,7 @@ private struct DirectionSection: View {
             Button {
                 model.selectDevice(device, for: direction)
             } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: device.transport.systemImage)
-                        .frame(width: 18)
-                        .foregroundStyle(.secondary)
-                    Text(label)
-                        .lineLimit(1)
-                        .foregroundStyle(.primary)
-                        .fontWeight(isActivelyLocked ? .semibold : .regular)
-                    if isCurrent {
-                        Image(systemName: "checkmark")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.green)
-                            .accessibilityLabel("Current system default")
-                    }
-                    Spacer()
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+                deviceRowLabel(device, label: label, isActivelyLocked: isActivelyLocked, isCurrent: isCurrent)
             }
             .buttonStyle(.borderless)
             .help("Use “\(label)” now and pin it")
@@ -291,22 +278,50 @@ private struct DirectionSection: View {
         .padding(.vertical, 3)
         .padding(.leading, 6)
         .background(rowBackground(active: isActivelyLocked, paused: isPausedPin), in: RoundedRectangle(cornerRadius: 6))
-        .contextMenu {
-            if isPausedPin {
-                Button {
-                    model.selectDevice(device, for: direction)
-                } label: {
-                    Label("Lock “\(label)” now", systemImage: "pin.fill")
-                }
+        .contextMenu { deviceContextMenu(device, label: label, isLocked: isLocked, isPausedPin: isPausedPin) }
+    }
+
+    private func deviceRowLabel(
+        _ device: AudioDevice, label: String, isActivelyLocked: Bool, isCurrent: Bool
+    ) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: device.transport.systemImage)
+                .frame(width: 18)
+                .foregroundStyle(.secondary)
+            Text(label)
+                .lineLimit(1)
+                .foregroundStyle(.primary)
+                .fontWeight(isActivelyLocked ? .semibold : .regular)
+            if isCurrent {
+                Image(systemName: "checkmark")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.green)
+                    .accessibilityLabel("Current system default")
             }
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private func deviceContextMenu(
+        _ device: AudioDevice, label: String, isLocked: Bool, isPausedPin: Bool
+    ) -> some View {
+        if isPausedPin {
             Button {
-                if isLocked { model.unpinDevice(for: direction) } else { model.selectDevice(device, for: direction) }
+                model.selectDevice(device, for: direction)
             } label: {
-                Label(
-                    isLocked ? "Unpin “\(label)” (unlock)" : "Pin & lock “\(label)”",
-                    systemImage: isLocked ? "pin" : "pin.fill"
-                )
+                Label("Lock “\(label)” now", systemImage: "pin.fill")
             }
+        }
+        Button {
+            if isLocked { model.unpinDevice(for: direction) } else { model.selectDevice(device, for: direction) }
+        } label: {
+            Label(
+                isLocked ? "Unpin “\(label)” (unlock)" : "Pin & lock “\(label)”",
+                systemImage: isLocked ? "pin" : "pin.fill"
+            )
         }
     }
 

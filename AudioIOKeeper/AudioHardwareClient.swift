@@ -6,20 +6,27 @@ import OSLog
 final class CoreAudioHardwareClient: AudioHardwareClient, @unchecked Sendable {
     private let logger = Logger(subsystem: "com.neuroccm.AudioIOKeeper", category: "CoreAudio")
     private let listenerQueue = DispatchQueue(label: "com.neuroccm.AudioIOKeeper.coreaudio-listeners")
+    private let listenerLifecycleQueue = DispatchQueue(
+        label: "com.neuroccm.AudioIOKeeper.coreaudio-listener-lifecycle", qos: .userInitiated
+    )
     private let lock = NSLock()
     private let listenerLifecycleLock = NSLock()
     private var handlers: [@Sendable () -> Void] = []
-    private var installedListeners: [(AudioObjectPropertySelector, AudioObjectPropertyListenerBlock)] = []
+    private var installedListeners: [AudioObjectPropertySelector: AudioObjectPropertyListenerBlock] = [:]
     private var deviceListeners: [AudioObjectID: ([AudioObjectPropertySelector], AudioObjectPropertyListenerBlock)] = [:]
-    private var listenersInstalled = false
 
-    private static let watchedSelectors: [AudioObjectPropertySelector] = [
+    private static let requiredSelectors: [AudioObjectPropertySelector] = [
         kAudioHardwarePropertyDevices,
         kAudioHardwarePropertyDefaultInputDevice,
         kAudioHardwarePropertyDefaultOutputDevice,
-        kAudioHardwarePropertyDefaultSystemOutputDevice,
+        kAudioHardwarePropertyDefaultSystemOutputDevice
+    ]
+
+    private static let optionalSelectors: [AudioObjectPropertySelector] = [
         kAudioHardwarePropertyServiceRestarted
     ]
+
+    private static let watchedSelectors: [AudioObjectPropertySelector] = requiredSelectors + optionalSelectors
 
     private static let deviceSelectors: [AudioObjectPropertySelector] = [
         kAudioDevicePropertyDeviceIsAlive,
@@ -165,67 +172,59 @@ final class CoreAudioHardwareClient: AudioHardwareClient, @unchecked Sendable {
 
     // MARK: - Change listeners
 
-    private var hasHandlers: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return !handlers.isEmpty
-    }
+    private var hasHandlers: Bool { lock.withLock { !handlers.isEmpty } }
 
     func addChangeListener(_ handler: @escaping @Sendable () -> Void) {
-        lock.lock()
-        handlers.append(handler)
-        let shouldInstall = !listenersInstalled
-        lock.unlock()
-        if shouldInstall { installListeners() }
+        let needsInstall = lock.withLock {
+            handlers.append(handler)
+            return !allRequiredListenersInstalledLocked()
+        }
+        if needsInstall { installMissingListeners() }
     }
 
     func ensureListenersInstalled() {
-        lock.lock()
-        let shouldInstall = !handlers.isEmpty && !listenersInstalled
-        lock.unlock()
-        if shouldInstall { installListeners() }
+        let needsInstall = lock.withLock { !handlers.isEmpty && !allRequiredListenersInstalledLocked() }
+        if needsInstall { installMissingListeners() }
     }
 
-    private func installListeners() {
-        listenerLifecycleLock.lock()
-        defer { listenerLifecycleLock.unlock() }
-        removeListenersLocked()
-        var registered: [(AudioObjectPropertySelector, AudioObjectPropertyListenerBlock)] = []
-        var allSucceeded = true
-        for selector in Self.watchedSelectors {
-            var addr = propertyAddress(selector)
-            let isServiceRestart = selector == kAudioHardwarePropertyServiceRestarted
-            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-                if isServiceRestart { self?.handleServiceRestart() } else { self?.notifyHandlers() }
-            }
-            let status = AudioObjectAddPropertyListenerBlock(
-                AudioObjectID(kAudioObjectSystemObject), &addr, listenerQueue, block
-            )
-            if status == noErr {
-                registered.append((selector, block))
-            } else {
-                allSucceeded = false
-                logger.error("Failed to install listener for selector \(selector) (OSStatus \(status))")
+    private func allRequiredListenersInstalledLocked() -> Bool {
+        Self.requiredSelectors.allSatisfy { installedListeners[$0] != nil }
+    }
+
+    private func installMissingListeners(reinstallAll: Bool = false) {
+        listenerLifecycleLock.withLock {
+            if reinstallAll { removeListenersLocked() }
+            for selector in Self.watchedSelectors {
+                if lock.withLock({ installedListeners[selector] != nil }) { continue }
+                var addr = propertyAddress(selector)
+                let isServiceRestart = selector == kAudioHardwarePropertyServiceRestarted
+                let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                    if isServiceRestart { self?.handleServiceRestart() } else { self?.notifyHandlers() }
+                }
+                let status = AudioObjectAddPropertyListenerBlock(
+                    AudioObjectID(kAudioObjectSystemObject), &addr, listenerQueue, block
+                )
+                if status == noErr {
+                    lock.withLock { installedListeners[selector] = block }
+                } else {
+                    logger.error("Failed to install listener for selector \(selector) (OSStatus \(status))")
+                }
             }
         }
-        lock.lock()
-        installedListeners = registered
-        listenersInstalled = allSucceeded
-        lock.unlock()
     }
 
     private func syncDeviceListeners(for currentIDs: [AudioObjectID]) {
-        listenerLifecycleLock.lock()
-        defer { listenerLifecycleLock.unlock() }
-        let wanted = Set(currentIDs).subtracting([AudioObjectID(kAudioObjectUnknown)])
-        for obsoleteID in Set(deviceListeners.keys).subtracting(wanted) { removeDeviceListenerLocked(for: obsoleteID) }
-        for objectID in wanted where deviceListeners[objectID] == nil {
-            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.notifyHandlers() }
-            let active = Self.deviceSelectors.filter { selector in
-                var addr = propertyAddress(selector, scope: kAudioObjectPropertyScopeWildcard)
-                return AudioObjectAddPropertyListenerBlock(objectID, &addr, listenerQueue, block) == noErr
+        listenerLifecycleLock.withLock {
+            let wanted = Set(currentIDs).subtracting([AudioObjectID(kAudioObjectUnknown)])
+            for obsoleteID in Set(deviceListeners.keys).subtracting(wanted) { removeDeviceListenerLocked(for: obsoleteID) }
+            for objectID in wanted where deviceListeners[objectID] == nil {
+                let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.notifyHandlers() }
+                let active = Self.deviceSelectors.filter { selector in
+                    var addr = propertyAddress(selector, scope: kAudioObjectPropertyScopeWildcard)
+                    return AudioObjectAddPropertyListenerBlock(objectID, &addr, listenerQueue, block) == noErr
+                }
+                if !active.isEmpty { deviceListeners[objectID] = (active, block) }
             }
-            if !active.isEmpty { deviceListeners[objectID] = (active, block) }
         }
     }
 
@@ -237,37 +236,34 @@ final class CoreAudioHardwareClient: AudioHardwareClient, @unchecked Sendable {
         }
     }
 
-    private func removeListeners() {
-        listenerLifecycleLock.lock()
-        defer { listenerLifecycleLock.unlock() }
-        removeListenersLocked()
-    }
+    private func removeListeners() { listenerLifecycleLock.withLock { removeListenersLocked() } }
 
     private func removeListenersLocked() {
         for objectID in Array(deviceListeners.keys) { removeDeviceListenerLocked(for: objectID) }
-        lock.lock()
-        let existing = installedListeners
-        installedListeners.removeAll()
-        listenersInstalled = false
-        lock.unlock()
+        let existing = lock.withLock { () -> [(AudioObjectPropertySelector, AudioObjectPropertyListenerBlock)] in
+            let copy = Array(installedListeners)
+            installedListeners.removeAll()
+            return copy
+        }
         for (selector, block) in existing {
             var addr = propertyAddress(selector)
-            _ = AudioObjectRemovePropertyListenerBlock(
-                AudioObjectID(kAudioObjectSystemObject), &addr, listenerQueue, block
-            )
+            _ = AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, listenerQueue, block)
         }
     }
 
     private func handleServiceRestart() {
-        logger.warning("Core Audio service restarted — re-establishing HAL property listeners")
-        installListeners()
-        notifyHandlers()
+        // Dispatch off `listenerQueue`: removing a listener block registered on
+        // `listenerQueue` synchronously from inside its own callback can deadlock.
+        listenerLifecycleQueue.async { [weak self] in
+            guard let self else { return }
+            logger.warning("Core Audio service restarted — re-establishing HAL property listeners")
+            installMissingListeners(reinstallAll: true)
+            notifyHandlers()
+        }
     }
 
     private func notifyHandlers() {
-        lock.lock()
-        let snapshot = handlers
-        lock.unlock()
+        let snapshot = lock.withLock { handlers }
         snapshot.forEach { $0() }
     }
 }
@@ -375,21 +371,23 @@ private extension CoreAudioHardwareClient {
         return UnsafeMutableAudioBufferListPointer(listPointer).reduce(0) { $0 + Int($1.mNumberChannels) }
     }
 
+    private static let transportMap: [UInt32: (TransportType, String?)] = [
+        kAudioDeviceTransportTypeBuiltIn: (.builtIn, "Built-in"),
+        kAudioDeviceTransportTypeBluetooth: (.bluetooth, "Bluetooth"),
+        kAudioDeviceTransportTypeBluetoothLE: (.bluetooth, "Bluetooth LE"),
+        kAudioDeviceTransportTypeUSB: (.usb, "USB"),
+        kAudioDeviceTransportTypeHDMI: (.display, "HDMI"),
+        kAudioDeviceTransportTypeDisplayPort: (.display, "DisplayPort"),
+        kAudioDeviceTransportTypeThunderbolt: (.thunderbolt, "Thunderbolt"),
+        kAudioDeviceTransportTypeAirPlay: (.airPlay, "AirPlay"),
+        kAudioDeviceTransportTypeContinuityCaptureWired: (.continuity, "Continuity"),
+        kAudioDeviceTransportTypeContinuityCaptureWireless: (.continuity, "Continuity"),
+        kAudioDeviceTransportTypeVirtual: (.virtual, "Virtual"),
+        kAudioDeviceTransportTypeAggregate: (.aggregate, "Aggregate"),
+        kAudioDeviceTransportTypeAutoAggregate: (.aggregate, "Aggregate")
+    ]
+
     func transportInfo(from raw: UInt32) -> (TransportType, String?) {
-        switch raw {
-        case kAudioDeviceTransportTypeBuiltIn: (.builtIn, "Built-in")
-        case kAudioDeviceTransportTypeBluetooth: (.bluetooth, "Bluetooth")
-        case kAudioDeviceTransportTypeBluetoothLE: (.bluetooth, "Bluetooth LE")
-        case kAudioDeviceTransportTypeUSB: (.usb, "USB")
-        case kAudioDeviceTransportTypeHDMI: (.display, "HDMI")
-        case kAudioDeviceTransportTypeDisplayPort: (.display, "DisplayPort")
-        case kAudioDeviceTransportTypeThunderbolt: (.thunderbolt, "Thunderbolt")
-        case kAudioDeviceTransportTypeAirPlay: (.airPlay, "AirPlay")
-        case kAudioDeviceTransportTypeContinuityCaptureWired,
-             kAudioDeviceTransportTypeContinuityCaptureWireless: (.continuity, "Continuity")
-        case kAudioDeviceTransportTypeVirtual: (.virtual, "Virtual")
-        case kAudioDeviceTransportTypeAggregate, kAudioDeviceTransportTypeAutoAggregate: (.aggregate, "Aggregate")
-        default: (.other, nil)
-        }
+        Self.transportMap[raw] ?? (.other, nil)
     }
 }

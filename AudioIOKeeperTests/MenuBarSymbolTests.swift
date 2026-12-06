@@ -131,6 +131,24 @@ final class MenuBarSymbolTests: XCTestCase {
         let samePortLabels = AudioDevice.disambiguatedNames(for: [dp1, dp2])
         XCTAssertEqual(samePortLabels[dp1.uid], "BenQ EX3203R (DisplayPort · 4E78)")
         XCTAssertEqual(samePortLabels[dp2.uid], "BenQ EX3203R (DisplayPort · 99AA)")
+
+        // Identical dual Apple Studio Displays share trailing `:10,11` and `401C` suffixes.
+        let sd1 = AudioDevice(
+            objectID: 5,
+            uid: "AppleUSBAudioEngine:Apple Inc.:Studio Display:00008150-001264680278401C:10,11",
+            name: "Studio Display Speakers", transport: .usb, hasInput: false, hasOutput: true,
+            isAlive: true, portLabel: "USB"
+        )
+        let sd2 = AudioDevice(
+            objectID: 6,
+            uid: "AppleUSBAudioEngine:Apple Inc.:Studio Display:00008150-00126D8611C2401C:10,11",
+            name: "Studio Display Speakers", transport: .usb, hasInput: false, hasOutput: true,
+            isAlive: true, portLabel: "USB"
+        )
+        let studioLabels = AudioDevice.disambiguatedNames(for: [sd1, sd2])
+        XCTAssertNotEqual(studioLabels[sd1.uid], studioLabels[sd2.uid])
+        XCTAssertEqual(studioLabels[sd1.uid], "Studio Display Speakers (USB · 0278)")
+        XCTAssertEqual(studioLabels[sd2.uid], "Studio Display Speakers (USB · 11C2)")
     }
 
     /// Regression test: `MenuBarExtra(.window)` queries `sizeThatFits(in: .zero)`

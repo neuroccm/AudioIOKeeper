@@ -354,7 +354,7 @@
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="#features">Features</a>
-        <a href="#whats-new">v1.3.1</a>
+        <a href="#whats-new">v1.3.2</a>
         <a href="#safety">Safety</a>
         <a href="#install">Install</a>
         <a href="https://github.com/neuroccm/AudioIOKeeper">GitHub</a>
@@ -367,7 +367,7 @@
       <div class="container">
         <img class="hero-icon" src="icon.png" alt="Audio IO Keeper app icon">
         <div class="badge-row">
-          <span class="badge">v1.3.1</span>
+          <span class="badge">v1.3.2</span>
           <span class="badge neutral">macOS 14 Sonoma+</span>
           <span class="badge neutral">Universal (Apple Silicon &amp; Intel)</span>
           <span class="badge neutral">Open Source · MIT</span>
@@ -380,7 +380,7 @@
         </p>
         <div class="cta-row">
           <a class="btn btn-primary" href="https://github.com/neuroccm/AudioIOKeeper/releases/latest">
-            Download v1.3.1 (.dmg)
+            Download v1.3.2 (.dmg)
           </a>
           <a class="btn btn-secondary" href="https://github.com/neuroccm/AudioIOKeeper">
             View Source on GitHub
@@ -445,34 +445,31 @@
 
     <section id="whats-new">
       <div class="container">
-        <h2>What’s new in v1.3.1</h2>
+        <h2>What’s new in v1.3.2</h2>
         <p class="section-lead">
-          Focused reliability, responsiveness, and multi-display polish across macOS 14+.
+          New native macOS app icon, Core Audio restart hardening, and multi-display disambiguation fixes.
         </p>
         <div class="release-box">
           <ul>
             <li>
-              <strong>Reliable menu-bar device list &amp; clicks:</strong> Fixed a popover layout
-              collapse when devices populate asynchronously and switched device/pin controls to
-              native AppKit-backed borderless buttons for immediate first-click selection.
+              <strong>Redesigned native macOS app icon:</strong> Crisp luminous waveform + frosted
+              lock badge across the app bundle, menu-bar popover, About panel, Settings, DMG, and web docs.
             </li>
             <li>
-              <strong>Per-device Core Audio hot-plug listeners:</strong> Tracks stream, liveness,
-              name, and source transitions per device — catching slow-waking DisplayPort/HDMI
-              monitors, docks, and Bluetooth headsets automatically (plus <code>coreaudiod</code> restarts).
+              <strong>Core Audio listener safety &amp; stability:</strong> Dispatches
+              <code>coreaudiod</code> restart re-registration off the HAL listener queue to eliminate
+              re-entrancy deadlocks, and registers missing listeners incrementally without tearing
+              down working ones.
             </li>
             <li>
-              <strong>Duplicate device disambiguation:</strong> Automatically labels colliding
-              device names with their port (e.g. HDMI vs DisplayPort).
+              <strong>Dual Studio Display &amp; identical-hardware disambiguation:</strong> Strips
+              shared UID suffixes (such as trailing <code>:10,11</code> channel tags) when choosing
+              short tokens so identical displays never collide on the same label.
             </li>
             <li>
-              <strong>Interactive Settings &amp; alert-sound locking:</strong> Pick or unpin Output
-              and Input directly in Settings, and optionally lock system alert sounds to your pinned output.
-            </li>
-            <li>
-              <strong>Post-wake follow-up &amp; Universal DMG:</strong> Reconciles immediately on
-              wake plus a 1.5 s follow-up scan, packaged as a Universal (<code>arm64</code> +
-              <code>x86_64</code>) Release disk image.
+              <strong>Cleaner system-output task lifecycle &amp; clickable About links:</strong>
+              Token-tracked system sound-effects writes with cancellation guards, plus a clickable
+              GitHub link in the About panel.
             </li>
           </ul>
         </div>
@@ -507,7 +504,7 @@
         </p>
         <ol class="steps">
           <li>
-            Download <code>AudioIOKeeper-1.3.1.dmg</code> from
+            Download <code>AudioIOKeeper-1.3.2.dmg</code> from
             <a href="https://github.com/neuroccm/AudioIOKeeper/releases/latest">GitHub Releases</a>
             (or build it yourself with <code>scripts/make-dmg.sh</code>).
           </li>

@@ -42,7 +42,7 @@ final class AppModel {
     @ObservationIgnored private var retryTasks: [AudioDirection: Task<Void, Never>] = [:]
     @ObservationIgnored private var selectionTasks: [AudioDirection: (id: UUID, task: Task<Void, Never>)] = [:]
     @ObservationIgnored private var restoreTasks: [AudioDirection: (id: UUID, task: Task<HardwareWriteResult, Never>)] = [:]
-    @ObservationIgnored private var systemOutputTask: Task<HardwareWriteResult, Never>?
+    @ObservationIgnored private var systemOutputTask: (id: UUID, task: Task<HardwareWriteResult, Never>)?
     @ObservationIgnored var resumeTask: Task<Void, Never>?
     @ObservationIgnored var wakeFollowUpTask: Task<Void, Never>?
 
@@ -96,7 +96,7 @@ final class AppModel {
         started = false
         deinitBag.cancel()
         [pingTask, reconcileTask, resumeTask, wakeFollowUpTask].forEach { $0?.cancel() }
-        systemOutputTask?.cancel()
+        systemOutputTask?.task.cancel()
         pingTask = nil
         reconcileTask = nil
         resumeTask = nil
@@ -135,6 +135,7 @@ final class AppModel {
                 currentDefaultUID[direction] = device.uid
                 if direction == .output, lockSystemOutput, device.canBeDefaultSystemOutput {
                     await syncSystemOutputWrite(uid: device.uid)
+                    guard !Task.isCancelled else { return }
                 }
             } else if !result.succeeded {
                 log("Could not switch \(direction.displayName.lowercased()) to “\(label)” — will retry")
@@ -195,7 +196,7 @@ final class AppModel {
             restoreTasks.removeValue(forKey: direction)?.task.cancel()
             resetThrottle(for: direction)
         }
-        systemOutputTask?.cancel()
+        systemOutputTask?.task.cancel()
         systemOutputTask = nil
         systemOutputThrottle.reset()
     }
@@ -335,7 +336,7 @@ private extension AppModel {
             let label = displayName(for: device, direction: .output)
             if await syncSystemOutputWrite(uid: uid) {
                 log("Restored system sound effects to “\(label)” \(reason)")
-            } else if retryTasks[.output] == nil {
+            } else if !Task.isCancelled, retryTasks[.output] == nil {
                 scheduleRetry(for: .output, at: now().addingTimeInterval(RestoreThrottle.failureRetryDelay))
             }
         }
@@ -343,10 +344,12 @@ private extension AppModel {
 
     @discardableResult
     func syncSystemOutputWrite(uid: String) async -> Bool {
-        systemOutputTask?.cancel()
+        let token = UUID()
+        systemOutputTask?.task.cancel()
         let task = Task { @MainActor [worker] in await worker.setDefaultSystemOutputDevice(uid: uid) }
-        systemOutputTask = task
+        systemOutputTask = (token, task)
         let result = await task.value
+        if systemOutputTask?.id == token { systemOutputTask = nil }
         guard !task.isCancelled, !result.wasSkipped else { return false }
         if result.sequence > lastAppliedSequence { lastAppliedSequence = result.sequence }
         if result.succeeded { currentSystemOutputUID = uid }
@@ -370,7 +373,7 @@ private extension AppModel {
         let restore = restoreTasks.removeValue(forKey: direction)
         restore?.task.cancel()
         if direction == .output {
-            systemOutputTask?.cancel()
+            systemOutputTask?.task.cancel()
             systemOutputTask = nil
         }
         return selection != nil || restore != nil

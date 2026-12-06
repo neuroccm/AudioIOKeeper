@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/icon.png" alt="Audio IO Keeper app icon" width="112" height="112">
+</p>
+
 # Audio IO Keeper
 
 A tiny native macOS menu-bar app that keeps your chosen audio **input** and

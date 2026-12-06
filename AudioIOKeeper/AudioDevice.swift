@@ -137,8 +137,9 @@ struct AudioDevice: Identifiable, Hashable, Sendable {
                 if items.count == 1, let single = items.first {
                     result[single.device.uid] = single.label
                 } else {
+                    let tokens = distinguishingTokens(for: items.map(\.device.uid))
                     for (index, item) in items.enumerated() {
-                        let suffix = shortUIDToken(item.device.uid) ?? "#\(index + 1)"
+                        let suffix = tokens[item.device.uid] ?? "#\(index + 1)"
                         let qualifier = item.device.portLabel ?? item.device.transport.displayName
                         result[item.device.uid] = "\(item.device.name) (\(qualifier) · \(suffix))"
                     }
@@ -148,10 +149,41 @@ struct AudioDevice: Identifiable, Hashable, Sendable {
         return result
     }
 
-    private static func shortUIDToken(_ uid: String) -> String? {
-        let cleaned = uid.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
-        guard cleaned.count >= 4 else { return nil }
-        return String(String.UnicodeScalarView(cleaned.suffix(4))).uppercased()
+    /// Produces short per-UID tokens that stay distinct even when identical
+    /// hardware shares a trailing suffix (such as dual Studio Displays ending in `:10,11`).
+    private static func distinguishingTokens(for uids: [String]) -> [String: String] {
+        let cleaned = uids.map { uid in
+            (uid: uid, alnum: String(uid.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }).uppercased())
+        }
+        let trailing = Dictionary(uniqueKeysWithValues: cleaned.compactMap { item -> (String, String)? in
+            guard item.alnum.count >= 4 else { return nil }
+            return (item.uid, String(item.alnum.suffix(4)))
+        })
+        if trailing.count == uids.count, Set(trailing.values).count == uids.count {
+            return trailing
+        }
+        let suffixLen = commonSuffixLength(cleaned.map(\.alnum))
+        let trimmed = Dictionary(uniqueKeysWithValues: cleaned.compactMap { item -> (String, String)? in
+            let end = item.alnum.index(item.alnum.endIndex, offsetBy: -min(suffixLen, item.alnum.count))
+            let head = item.alnum[..<end]
+            guard head.count >= 4 else { return nil }
+            return (item.uid, String(head.suffix(4)))
+        })
+        if trimmed.count == uids.count, Set(trimmed.values).count == uids.count {
+            return trimmed
+        }
+        return [:]
+    }
+
+    private static func commonSuffixLength(_ strings: [String]) -> Int {
+        guard let first = strings.first, strings.count > 1 else { return 0 }
+        let reversed = strings.map { Array($0.reversed()) }
+        let limit = reversed.map(\.count).min() ?? 0
+        var matched = 0
+        while matched < limit, reversed.allSatisfy({ $0[matched] == reversed[0][matched] }) {
+            matched += 1
+        }
+        return first.isEmpty ? 0 : matched
     }
 }
 
